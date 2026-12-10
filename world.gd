@@ -1,0 +1,192 @@
+class_name World
+extends Node2D
+
+## Tile-based world for Cozy Town.
+## All visuals are drawn in code (no external art assets). The map is
+## generated from a fixed seed so every peer builds the identical world
+## locally; only player-placed blocks are sent over the network.
+
+const TILE_SIZE: int = 32
+const MAP_WIDTH: int = 64
+const MAP_HEIGHT: int = 64
+const WORLD_SEED: int = 20261206
+
+const TREE_COUNT: int = 60
+const ROCK_COUNT: int = 30
+const FLOWER_COUNT: int = 40
+const SPAWN_CLEAR_RADIUS: int = 4
+
+enum Tile { GRASS, TREE, ROCK, BLOCK, FLOWER }
+
+# tile (Vector2i) -> Tile value
+var grid: Dictionary = {}
+# tile (Vector2i) -> StaticBody2D for solid tiles (trees, rocks, placed blocks)
+var solid_bodies: Dictionary = {}
+
+## Set to true once the game has started (host / join / solo) so clicks
+## on the menu don't place blocks.
+var input_enabled: bool = false
+
+func _ready() -> void:
+	_generate()
+
+func _generate() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = WORLD_SEED
+	var spawn := Vector2i(MAP_WIDTH / 2, MAP_HEIGHT / 2)
+	for y in MAP_HEIGHT:
+		for x in MAP_WIDTH:
+			grid[Vector2i(x, y)] = Tile.GRASS
+	_scatter(rng, Tile.TREE, TREE_COUNT, spawn)
+	_scatter(rng, Tile.ROCK, ROCK_COUNT, spawn)
+	_scatter(rng, Tile.FLOWER, FLOWER_COUNT, spawn)
+	for tile in grid.keys():
+		if grid[tile] == Tile.TREE or grid[tile] == Tile.ROCK:
+			_add_solid_body(tile)
+
+func _scatter(rng: RandomNumberGenerator, tile_type: int, count: int, spawn: Vector2i) -> void:
+	var placed := 0
+	var attempts := 0
+	while placed < count and attempts < count * 20:
+		attempts += 1
+		var tile := Vector2i(
+			rng.randi_range(0, MAP_WIDTH - 1),
+			rng.randi_range(0, MAP_HEIGHT - 1)
+		)
+		if grid[tile] != Tile.GRASS:
+			continue
+		# Keep the spawn area clear (Manhattan distance).
+		if absi(tile.x - spawn.x) + absi(tile.y - spawn.y) <= SPAWN_CLEAR_RADIUS:
+			continue
+		grid[tile] = tile_type
+		placed += 1
+
+func _add_solid_body(tile: Vector2i) -> void:
+	var body := StaticBody2D.new()
+	body.position = tile_to_world_center(tile)
+	var shape := CollisionShape2D.new()
+	var rect := RectangleShape2D.new()
+	rect.size = Vector2(TILE_SIZE, TILE_SIZE)
+	shape.shape = rect
+	body.add_child(shape)
+	add_child(body)
+	solid_bodies[tile] = body
+
+func tile_to_world_center(tile: Vector2i) -> Vector2:
+	return Vector2(
+		tile.x * TILE_SIZE + TILE_SIZE * 0.5,
+		tile.y * TILE_SIZE + TILE_SIZE * 0.5
+	)
+
+func world_to_tile(world_pos: Vector2) -> Vector2i:
+	return Vector2i(floori(world_pos.x / TILE_SIZE), floori(world_pos.y / TILE_SIZE))
+
+func is_inside(tile: Vector2i) -> bool:
+	return tile.x >= 0 and tile.y >= 0 and tile.x < MAP_WIDTH and tile.y < MAP_HEIGHT
+
+func get_tile(tile: Vector2i) -> int:
+	return grid.get(tile, Tile.GRASS)
+
+func _is_placeable(tile: Vector2i) -> bool:
+	if not is_inside(tile):
+		return false
+	var current: int = grid[tile]
+	if current != Tile.GRASS and current != Tile.FLOWER:
+		return false
+	# BUGFIX 2026-12-06 (bug 2): never place a solid block on a tile a
+	# player is standing on — placed blocks are solid, so that trapped
+	# the player with no way out except right-clicking the blocks away.
+	return not _is_occupied(tile)
+
+## True if any player avatar is currently standing on this tile.
+## Each peer checks with its own (replicated) player positions, so a
+## fast-moving player can be ~50 ms stale on a remote peer — fine for
+## this prototype. The real authority check belongs on the host, which
+## is why milestone 2 moves placement validation there.
+func _is_occupied(tile: Vector2i) -> bool:
+	var players_root := get_parent().get_node_or_null("Players")
+	if players_root == null:
+		return false
+	for child in players_root.get_children():
+		if child is Node2D and world_to_tile((child as Node2D).position) == tile:
+			return true
+	return false
+
+func _is_removable(tile: Vector2i) -> bool:
+	if not is_inside(tile):
+		return false
+	return grid[tile] == Tile.BLOCK
+
+func _apply_place(tile: Vector2i) -> void:
+	grid[tile] = Tile.BLOCK
+	_add_solid_body(tile)
+	queue_redraw()
+
+func _apply_remove(tile: Vector2i) -> void:
+	grid[tile] = Tile.GRASS
+	var body: Node = solid_bodies.get(tile)
+	if body != null:
+		solid_bodies.erase(tile)
+		body.queue_free()
+	queue_redraw()
+
+## Place a block on a tile. Runs on every peer (call_local) so the world
+## stays in sync; invalid placements are ignored by every peer.
+@rpc("any_peer", "call_local", "reliable")
+func place_block_rpc(tile: Vector2i) -> void:
+	if _is_placeable(tile):
+		_apply_place(tile)
+
+## Remove a player-placed block. Trees and rocks are permanent in this
+## prototype — only blocks players placed can be removed.
+@rpc("any_peer", "call_local", "reliable")
+func remove_block_rpc(tile: Vector2i) -> void:
+	if _is_removable(tile):
+		_apply_remove(tile)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not input_enabled:
+		return
+	if event is InputEventMouseButton:
+		var mouse_button := event as InputEventMouseButton
+		if not mouse_button.pressed:
+			return
+		var tile := world_to_tile(get_global_mouse_position())
+		if mouse_button.button_index == MOUSE_BUTTON_LEFT:
+			place_block_rpc.rpc(tile)
+		elif mouse_button.button_index == MOUSE_BUTTON_RIGHT:
+			remove_block_rpc.rpc(tile)
+
+func _draw() -> void:
+	for tile in grid.keys():
+		var top_left := Vector2(tile.x * TILE_SIZE, tile.y * TILE_SIZE)
+		var center := tile_to_world_center(tile)
+		match grid[tile]:
+			Tile.GRASS:
+				var shade := Color(0.48, 0.74, 0.38) if (tile.x + tile.y) % 2 == 0 else Color(0.44, 0.70, 0.34)
+				draw_rect(Rect2(top_left, Vector2(TILE_SIZE, TILE_SIZE)), shade)
+			Tile.FLOWER:
+				draw_rect(Rect2(top_left, Vector2(TILE_SIZE, TILE_SIZE)), Color(0.48, 0.74, 0.38))
+				draw_circle(center + Vector2(-6, -4), 3.0, Color(0.95, 0.6, 0.7))
+				draw_circle(center + Vector2(5, 3), 3.0, Color(0.95, 0.85, 0.4))
+				draw_circle(center + Vector2(6, -6), 2.5, Color(0.7, 0.8, 0.95))
+			Tile.TREE:
+				draw_rect(Rect2(top_left, Vector2(TILE_SIZE, TILE_SIZE)), Color(0.44, 0.70, 0.34))
+				# Trunk, then a puffy canopy of three circles.
+				draw_rect(Rect2(center.x - 3, center.y + 2, 6, 12), Color(0.45, 0.3, 0.18))
+				draw_circle(center + Vector2(0, -4), 12.0, Color(0.25, 0.55, 0.28))
+				draw_circle(center + Vector2(-6, 2), 8.0, Color(0.3, 0.62, 0.32))
+				draw_circle(center + Vector2(6, 2), 8.0, Color(0.3, 0.62, 0.32))
+			Tile.ROCK:
+				draw_rect(Rect2(top_left, Vector2(TILE_SIZE, TILE_SIZE)), Color(0.44, 0.70, 0.34))
+				draw_colored_polygon(PackedVector2Array([
+					center + Vector2(-10, 8),
+					center + Vector2(-7, -7),
+					center + Vector2(4, -10),
+					center + Vector2(11, 2),
+					center + Vector2(8, 9),
+				]), Color(0.6, 0.62, 0.65))
+			Tile.BLOCK:
+				draw_rect(Rect2(top_left, Vector2(TILE_SIZE, TILE_SIZE)), Color(0.72, 0.55, 0.33))
+				draw_rect(Rect2(top_left, Vector2(TILE_SIZE, 4)), Color(0.8, 0.63, 0.4))
+				draw_rect(Rect2(top_left, Vector2(TILE_SIZE, TILE_SIZE)), Color(0.5, 0.36, 0.2), false, 2.0)

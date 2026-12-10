@@ -1,0 +1,2 @@
+# Normalize line endings so Windows and Mac stay in sync
+* text=auto eol=lf

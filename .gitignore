@@ -1,0 +1,8 @@
+# Godot 4+ cache/editor files
+.godot/
+/android/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
