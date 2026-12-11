@@ -30,8 +30,18 @@ const COLORS: Array[Color] = [
 	Color(0.95, 0.85, 0.4),
 ]
 
+## Emitted on every peer whenever the host sends this player's new
+## inventory. Main connects it to the HUD for the local player only.
+signal inventory_changed(wood: int, stone: int)
+
 var body_color: Color = COLORS[0]
 var player_name: String = "Player"
+
+## Inventory. The HOST owns the real numbers; every other peer keeps a
+## read-only copy that the host refreshes with receive_inventory_rpc.
+## (Not position-style ownership: the owning peer can't change these.)
+var wood: int = 0
+var stone: int = 0
 
 ## Latest position received for this player, from its owning peer.
 ## Only used on peers that do NOT own this player.
@@ -119,6 +129,41 @@ func receive_position_rpc(new_position: Vector2) -> void:
 	if is_multiplayer_authority():
 		return
 	_target_position = new_position
+
+func has_resource(resource: String, amount: int) -> bool:
+	return (wood if resource == "wood" else stone) >= amount
+
+## HOST ONLY: add (or, with a negative amount, spend) a resource, then
+## send the new totals to every peer — the host included, via
+## call_local, so the host's own copy changes immediately and the next
+## request it validates already sees it.
+func host_add_resource(resource: String, amount: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var new_wood := wood
+	var new_stone := stone
+	if resource == "wood":
+		new_wood += amount
+	else:
+		new_stone += amount
+	receive_inventory_rpc.rpc(new_wood, new_stone)
+
+## Same explicit-RPC pattern as receive_position_rpc, with two
+## differences:
+## - The trusted sender is the HOST (peer 1), not this player's owner.
+##   That's why this can't be an "authority" RPC: this node's
+##   multiplayer authority is its owner (for movement), so "authority"
+##   would let the owner set its own inventory.
+## - "reliable", because each update is an event that must arrive. It
+##   carries full totals, not "+3", so a repeated or late update can
+##   never double-count.
+@rpc("any_peer", "call_local", "reliable")
+func receive_inventory_rpc(new_wood: int, new_stone: int) -> void:
+	if multiplayer.get_remote_sender_id() != MultiplayerPeer.TARGET_PEER_SERVER:
+		return
+	wood = new_wood
+	stone = new_stone
+	inventory_changed.emit(wood, stone)
 
 func _draw() -> void:
 	# Soft shadow.

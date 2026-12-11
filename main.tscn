@@ -1,16 +1,16 @@
-[gd_scene load_steps=4 format=3]
+[gd_scene format=3 uid="uid://csyjmd62agfj"]
 
-[ext_resource type="Script" path="res://main.gd" id="1_main"]
-[ext_resource type="Script" path="res://world.gd" id="2_world"]
-[ext_resource type="Script" path="res://ui.gd" id="3_ui"]
+[ext_resource type="Script" uid="uid://dvflpd60u1q1s" path="res://main.gd" id="1_main"]
+[ext_resource type="Script" uid="uid://ntxcva2xsayh" path="res://world.gd" id="2_world"]
+[ext_resource type="Script" uid="uid://cfnf26ibkg0ax" path="res://ui.gd" id="3_ui"]
 
-[node name="Main" type="Node2D"]
+[node name="Main" type="Node2D" unique_id=566657392]
 script = ExtResource("1_main")
 
-[node name="World" type="Node2D" parent="."]
+[node name="World" type="Node2D" parent="." unique_id=221051897]
 script = ExtResource("2_world")
 
-[node name="Players" type="Node2D" parent="."]
+[node name="Players" type="Node2D" parent="." unique_id=457575240]
 
-[node name="UI" type="CanvasLayer" parent="."]
+[node name="UI" type="CanvasLayer" parent="." unique_id=1946729790]
 script = ExtResource("3_ui")
