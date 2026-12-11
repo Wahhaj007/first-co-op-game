@@ -11,12 +11,20 @@ signal solo_requested
 var _menu: CenterContainer
 var _toast_label: Label
 var _hint_label: Label
+var _hud_label: Label
 var _ip_input: LineEdit
+
+# What the HUD shows. Pushed in by Main (inventory from the local
+# player, selection from the world); the UI only displays it.
+var _wood: int = 0
+var _stone: int = 0
+var _selected_text: String = ""
 
 func _ready() -> void:
 	_build_menu()
 	_build_toast()
 	_build_hint()
+	_build_hud()
 
 func _build_menu() -> void:
 	_menu = CenterContainer.new()
@@ -88,7 +96,7 @@ func _build_toast() -> void:
 
 func _build_hint() -> void:
 	_hint_label = Label.new()
-	_hint_label.text = "WASD / arrows: move      Left-click: place block      Right-click: remove block"
+	_hint_label.text = "WASD / arrows: move      1-4: choose building      Left-click: gather / place      Right-click: remove"
 	_hint_label.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint_label.offset_top = 36
@@ -96,17 +104,43 @@ func _build_hint() -> void:
 	_hint_label.visible = false
 	add_child(_hint_label)
 
+func _build_hud() -> void:
+	_hud_label = Label.new()
+	_hud_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	_hud_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hud_label.offset_top = -34
+	_hud_label.offset_bottom = -10
+	_hud_label.visible = false
+	add_child(_hud_label)
+	_refresh_hud()
+
+## Connected to the local player's inventory_changed signal.
+func set_inventory(wood: int, stone: int) -> void:
+	_wood = wood
+	_stone = stone
+	_refresh_hud()
+
+## Connected to the world's selection_changed signal.
+func set_selected_building(text: String) -> void:
+	_selected_text = text
+	_refresh_hud()
+
+func _refresh_hud() -> void:
+	_hud_label.text = "Wood: %d   Stone: %d   Selected: %s" % [_wood, _stone, _selected_text]
+
 func show_message(message: String) -> void:
 	_toast_label.text = message
 
 func show_game_started(message: String) -> void:
 	_menu.visible = false
 	_hint_label.visible = true
+	_hud_label.visible = true
 	show_message(message)
 
 func show_menu() -> void:
 	_menu.visible = true
 	_hint_label.visible = false
+	_hud_label.visible = false
 
 func _get_local_ip() -> String:
 	for address in IP.get_local_addresses():

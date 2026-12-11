@@ -1,5 +1,11 @@
 # Cozy Town — bug fixes, 2026-12-06
 
+> **Status (2026-12-10): applied and verified — kept as history.** Both
+> fixes are in the project. Since then, placement checks have moved to
+> the host (milestone 2), so `_is_occupied` now only matters on the
+> host, and the regrow exercise has a stub to fill in. For how the code
+> works today, read `CODE-GUIDE.md`.
+
 Drop-in replacements for `main.gd` and `world.gd`. Copy both over the
 files in your project folder (keep a backup of the originals first).
 Nothing else changes. Milestone 2 is still a separate draft — fix

@@ -1,8 +1,10 @@
 extends Node2D
 
-## Cozy Town — milestone 1.
+## Cozy Town — milestone 2 (gathering + building).
 ## Hosts or joins an ENet multiplayer session, spawns one Player per peer,
-## and keeps the shared world in sync. Solo mode works with no networking.
+## and wires the UI to the world and the local player. Game rules live
+## in world.gd (host-validated) and player.gd. Solo mode works with no
+## networking.
 ##
 ## Quick-test launch flags (pass after `--`, e.g. `godot -- --solo`):
 ##   --solo          start in solo mode
@@ -27,6 +29,12 @@ func _ready() -> void:
 	ui.host_requested.connect(host_game)
 	ui.join_requested.connect(join_game)
 	ui.solo_requested.connect(start_solo)
+	# Milestone 2 HUD wiring (no networking): the world reports the
+	# selected building and host notices; the local player's inventory
+	# is connected in _spawn_player.
+	world.selection_changed.connect(ui.set_selected_building)
+	world.notice.connect(ui.show_message)
+	ui.set_selected_building(world.get_selected_label())
 	_handle_launch_flags()
 
 func _handle_launch_flags() -> void:
@@ -49,7 +57,7 @@ func host_game() -> void:
 	_spawn_player(multiplayer.get_unique_id())
 	world.input_enabled = true
 	print("Cozy Town: hosting on port %d" % PORT)
-	ui.show_game_started("Hosting on port %d — friends on your Wi-Fi can join with your IP." % PORT)
+	ui.show_game_started("Hosting on port %d — friends on your Wi-Fi can join with your IP. Click trees and rocks to gather." % PORT)
 
 func join_game(ip: String) -> void:
 	var clean_ip := ip.strip_edges()
@@ -67,7 +75,7 @@ func join_game(ip: String) -> void:
 func start_solo() -> void:
 	_spawn_player(multiplayer.get_unique_id())
 	world.input_enabled = true
-	ui.show_game_started("Solo mode — left-click places a block, right-click removes one.")
+	ui.show_game_started("Solo mode — click trees and rocks to gather wood and stone, then build with 1-4.")
 
 func _on_connected_to_server() -> void:
 	# The host spawns our player for us (see request_spawn_rpc).
@@ -79,7 +87,7 @@ func _on_connected_to_server() -> void:
 	# everyone else) can't miss us.
 	request_spawn_rpc.rpc_id(1)
 	world.input_enabled = true
-	ui.show_game_started("Connected! Left-click places a block, right-click removes one.")
+	ui.show_game_started("Connected! Click trees and rocks to gather wood and stone, then build with 1-4.")
 
 func _on_connection_failed() -> void:
 	print("Cozy Town: connection failed")
@@ -168,6 +176,10 @@ func _spawn_player(peer_id: int, slot: int = -1) -> Player:
 	var spawn_tile := Vector2i(31 + slot % 3, 31 + slot / 3)
 	player.position = world.tile_to_world_center(spawn_tile)
 	players_root.add_child(player)
+	# Only our own player's inventory goes on the HUD. (Checked after
+	# add_child: is_multiplayer_authority() needs the node in the tree.)
+	if player.is_multiplayer_authority():
+		player.inventory_changed.connect(ui.set_inventory)
 	if not _player_ids.has(peer_id):
 		_player_ids.append(peer_id)
 	print("Cozy Town: spawned player %d at slot %d" % [peer_id, slot])

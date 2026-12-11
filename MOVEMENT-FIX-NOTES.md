@@ -1,5 +1,12 @@
 # Cozy Town — movement-sync fix, 2026-12-06 (evening)
 
+> **Status (2026-12-10): applied and verified — kept as history.**
+> Tested with a host and a client on one PC: movement replicates
+> smoothly in both directions and solo is unchanged. The debug print
+> below was not needed. The "Not verified here" section at the end is
+> out of date. Milestone 2 reuses this explicit-RPC pattern for
+> inventory. For how the code works today, read `CODE-GUIDE.md`.
+
 Drop-in replacement for **only `player.gd`**. Copy it over the `player.gd`
 in your project folder (keep a backup first). Nothing else changes —
 apply it on top of the bugfix-2026-12-06 `main.gd` / `world.gd` you
