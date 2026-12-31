@@ -18,7 +18,8 @@ const MAX_PLAYERS: int = 8
 @onready var players_root: Node2D = $Players
 @onready var ui: GameUI = $UI
 
-var _player_ids: Array[int] = []
+## Peer id -> spawn slot, for every player in the game.
+var _player_slots: Dictionary = {}
 
 func _ready() -> void:
 	multiplayer.peer_connected.connect(_on_peer_connected)
@@ -98,6 +99,9 @@ func _on_server_disconnected() -> void:
 	print("Cozy Town: disconnected from host")
 	multiplayer.multiplayer_peer = null
 	world.input_enabled = false
+	for player in players_root.get_children():
+		player.queue_free()
+	_player_slots.clear()
 	ui.show_menu()
 	ui.show_message("Disconnected from the host.")
 
@@ -126,10 +130,15 @@ func request_spawn_rpc() -> void:
 	# computed from each peer's local list could disagree.
 	spawn_player_rpc.rpc_id(peer_id, peer_id, slot)
 	spawn_player_rpc.rpc(peer_id, slot)
-	# Tell the newcomer about the players who are already here.
-	for existing_id in _player_ids:
+	# Tell the newcomer about the players who are already here, and what
+	# they are carrying.
+	for existing_id in _player_slots:
 		if existing_id != peer_id:
 			spawn_player_rpc.rpc_id(peer_id, existing_id, _slot_for(existing_id))
+			var existing := players_root.get_node(str(existing_id)) as Player
+			existing.host_send_inventory(peer_id)
+	# Send the map as it is now, with every tree chopped and wall built.
+	world.host_send_world(peer_id)
 
 func _on_peer_disconnected(peer_id: int) -> void:
 	print("Cozy Town: peer %d disconnected" % peer_id)
@@ -180,22 +189,26 @@ func _spawn_player(peer_id: int, slot: int = -1) -> Player:
 	# add_child: is_multiplayer_authority() needs the node in the tree.)
 	if player.is_multiplayer_authority():
 		player.inventory_changed.connect(ui.set_inventory)
-	if not _player_ids.has(peer_id):
-		_player_ids.append(peer_id)
+		# Show the new player's totals, not ones left from an earlier game.
+		ui.set_inventory(player.wood, player.stone)
+	_player_slots[peer_id] = slot
 	print("Cozy Town: spawned player %d at slot %d" % [peer_id, slot])
 	return player
 
-## Connection-order slot for a peer: its index in _player_ids, or the
-## next free slot if it hasn't joined the list yet. Only the host's
-## answer is authoritative — clients use the slot the host sends them.
+## This peer's slot, or the lowest free one if it has none yet. A player
+## keeps the same slot for as long as they are connected, even when others
+## leave, so two players can never share a name or a spawn tile. Only the
+## host's answer is authoritative — clients use the slot it sends them.
 func _slot_for(peer_id: int) -> int:
-	var slot := _player_ids.find(peer_id)
-	if slot == -1:
-		slot = _player_ids.size()
+	if _player_slots.has(peer_id):
+		return _player_slots[peer_id]
+	var slot := 0
+	while _player_slots.values().has(slot):
+		slot += 1
 	return slot
 
 func _despawn_player(peer_id: int) -> void:
-	_player_ids.erase(peer_id)
+	_player_slots.erase(peer_id)
 	var node := players_root.get_node_or_null(str(peer_id))
 	if node != null:
 		node.queue_free()

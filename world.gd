@@ -270,6 +270,42 @@ func apply_regrow_rpc(tile: Vector2i, tile_type: int) -> void:
 	_add_solid_body(tile)
 	queue_redraw()
 
+# ---------------------------------------------------------------------
+# Late joiners. Every peer generates the same starting map, but someone
+# who joins later has missed every change since. So the host sends each
+# newcomer its whole current map, once, when they ask for their spawn.
+# ---------------------------------------------------------------------
+
+## HOST ONLY: send the current map to one peer. One byte per tile, row by
+## row, so the 64x64 map is 4096 bytes.
+func host_send_world(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var tiles := PackedByteArray()
+	tiles.resize(MAP_WIDTH * MAP_HEIGHT)
+	for y in MAP_HEIGHT:
+		for x in MAP_WIDTH:
+			tiles[y * MAP_WIDTH + x] = grid[Vector2i(x, y)]
+	receive_world_rpc.rpc_id(peer_id, tiles)
+
+## Replace this peer's whole map with the host's. Reliable RPCs arrive in
+## order, so changes made after this was sent are applied on top of it.
+@rpc("authority", "reliable")
+func receive_world_rpc(tiles: PackedByteArray) -> void:
+	if tiles.size() != MAP_WIDTH * MAP_HEIGHT:
+		push_error("Cozy Town: received a map of the wrong size")
+		return
+	for body in solid_bodies.values():
+		body.queue_free()
+	solid_bodies.clear()
+	for y in MAP_HEIGHT:
+		for x in MAP_WIDTH:
+			var tile := Vector2i(x, y)
+			grid[tile] = tiles[y * MAP_WIDTH + x]
+			if _is_solid(grid[tile]):
+				_add_solid_body(tile)
+	queue_redraw()
+
 ## Host -> one peer: a message for its toast line.
 @rpc("authority", "call_local", "reliable")
 func notice_rpc(text: String) -> void:

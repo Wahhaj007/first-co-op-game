@@ -8,8 +8,12 @@ signal host_requested
 signal join_requested(ip: String)
 signal solo_requested
 
+## How long a message stays up during play before it fades out.
+const TOAST_SECONDS: float = 6.0
+
 var _menu: CenterContainer
 var _toast_label: Label
+var _toast_tween: Tween
 var _hint_label: Label
 var _hud_label: Label
 var _ip_input: LineEdit
@@ -128,8 +132,19 @@ func set_selected_building(text: String) -> void:
 func _refresh_hud() -> void:
 	_hud_label.text = "Wood: %d   Stone: %d   Selected: %s" % [_wood, _stone, _selected_text]
 
+## Show a message at the top. During play it fades out after a few
+## seconds; on the menu it stays, so "Connection failed" can't be missed.
 func show_message(message: String) -> void:
+	# Stop any earlier fade, or it would hide this message too soon.
+	if _toast_tween != null:
+		_toast_tween.kill()
 	_toast_label.text = message
+	_toast_label.modulate.a = 1.0
+	if _menu.visible:
+		return
+	_toast_tween = create_tween()
+	_toast_tween.tween_interval(TOAST_SECONDS)
+	_toast_tween.tween_property(_toast_label, "modulate:a", 0.0, 0.5)
 
 func show_game_started(message: String) -> void:
 	_menu.visible = false

@@ -2,7 +2,7 @@
 
 A file-by-file walkthrough of the Godot project, written for someone who knows programming but not Godot or GDScript.
 
-**Which code this describes.** The code in this folder as of 2026-12-30: milestone 2 (gathering, building and regrowing), on top of the spawn bugfix (2026-12-06) and the movement-sync fix (2026-12-06 evening). Both fixes are applied and tested. The history of how the code got here is in `BUGFIX-NOTES.md`, `MOVEMENT-FIX-NOTES.md` and `MILESTONE2-NOTES.md`. This guide describes only what the code does now.
+**Which code this describes.** The code in this folder as of 2026-12-30: milestone 2 (gathering, building and regrowing) plus Phase 2's late-joiner sync, on top of the spawn bugfix (2026-12-06) and the movement-sync fix (2026-12-06 evening). Both fixes are applied and tested. The history of how the code got here is in `BUGFIX-NOTES.md`, `MOVEMENT-FIX-NOTES.md` and `MILESTONE2-NOTES.md`. This guide describes only what the code does now.
 
 **How to run it.** Two instances on your PC: `godot -- --host` in one terminal, `godot -- --join=127.0.0.1` in the other. Or `godot -- --solo` for one player with no networking. Or open the project in the Godot editor and use the Host / Join / Solo menu.
 
@@ -16,13 +16,13 @@ Six ideas hold the whole project together. Each file below is one piece of one o
 
 **2. The host is the authority.** There is no dedicated server. One player's game instance is the host (peer id 1) and the others are clients. The host decides who spawns where, owns every player's inventory, and approves every change to the world. Clients ask; the host answers. Anything a client could lie about is checked on the host.
 
-**3. The world is generated, not sent.** Every peer builds the same world locally from a fixed seed (`WORLD_SEED = 20261206` in `world.gd`). Because the random generator is seeded identically, all peers scatter the same trees, rocks, and flowers in the same places. Only *changes* travel over the network (a tree gathered, a wall built, a wall removed), as RPCs. That is why the world can be large with almost no network traffic. The catch: a player who joins late sees the freshly generated world, not the changes made before they arrived.
+**3. The world is generated, then kept in step.** Every peer builds the same starting world locally from a fixed seed (`WORLD_SEED = 20261206` in `world.gd`). Because the random generator is seeded identically, all peers scatter the same trees, rocks, and flowers in the same places. After that, only *changes* travel over the network (a tree gathered, a wall built, a wall removed), as RPCs. Someone who joins late has missed those changes, so the host sends each newcomer its whole current map once (4,096 bytes).
 
 **4. World changes go request → validate → broadcast.** A click never changes the world directly. It sends a *request* to the host only. The host *validates* it against its own world and the requester's inventory, charges or pays that player, and then *broadcasts* the result to every peer. The broadcast RPCs can only be called by the host. Solo mode uses the same path, with this game playing the host.
 
 **5. One Player node, two kinds of owner.** A `Player` node exists on every peer. Its *position* is owned by that player's own peer: only it reads input and moves the figure, and it broadcasts the position 20 times a second. Its *inventory* (wood, stone) is owned by the host: only the host changes the numbers and sends them out. Godot's built-in "multiplayer authority" covers the first kind of ownership only, so both syncs check the sender explicitly in code.
 
-**6. Spawn slots are connection order, not network ids.** Godot gives the host peer id 1 and gives each client a random positive integer. Slots 0, 1, 2… are assigned in the order peers connect, and the host sends each player its slot. A network id says *who* someone is, never *where* they go. See `main.gd`, `_slot_for`.
+**6. Spawn slots are small numbers the host hands out, not network ids.** Godot gives the host peer id 1 and gives each client a random positive integer. The host gives each player the lowest free slot (0, 1, 2…), and they keep it until they leave. A network id says *who* someone is, never *where* they go. See `main.gd`, `_slot_for`.
 
 ---
 
@@ -89,7 +89,7 @@ The coordinator. It owns the network session, spawns and despawns players, and w
 
 - `const PORT: int = 7777` — the UDP port ENet listens on. `const MAX_PLAYERS: int = 8` — the server's player cap.
 - `@onready var world: World = $World` — the World node, typed as `World` because `world.gd` declares `class_name World`. Same pattern for `players_root` (the `Players` container) and `ui` (typed `GameUI`).
-- `var _player_ids: Array[int] = []` — the connected peer ids, in connection order. Spawn slots are computed from this list (see `_slot_for`).
+- `var _player_slots: Dictionary = {}` — peer id → spawn slot, for every player in the game (see `_slot_for`).
 
 **`_ready()`** — runs once at startup.
 
@@ -116,7 +116,8 @@ The coordinator. It owns the network session, spawns and despawns players, and w
 1. reads the sender with `multiplayer.get_remote_sender_id()`;
 2. computes the newcomer's slot with `_slot_for(peer_id)` and spawns the player locally;
 3. sends `spawn_player_rpc.rpc_id(peer_id, peer_id, slot)` straight to the newcomer, then `spawn_player_rpc.rpc(peer_id, slot)` to everyone. `_spawn_player` is idempotent (calling it twice for the same peer returns the existing node), so the newcomer receiving both is harmless;
-4. loops over `_player_ids` and sends the newcomer a spawn RPC for every player already in the game, so the joiner sees everyone.
+4. loops over `_player_slots` and, for every player already in the game, sends the newcomer a spawn RPC and that player's inventory;
+5. sends the newcomer the current map with `world.host_send_world(peer_id)`.
 
 This is a *pull*: the client asks once it knows its connection is ready, rather than the host pushing on `peer_connected` and hoping the newcomer is ready to receive.
 
@@ -124,7 +125,7 @@ This is a *pull*: the client asks once it knows its connection is ready, rather 
 
 **`_on_peer_disconnected(peer_id)`** — host-only (returns early on clients). Removes the player locally and broadcasts `despawn_player_rpc.rpc(peer_id)` so every peer removes it.
 
-**`_on_connection_failed()` / `_on_server_disconnected()`** — clear `multiplayer.multiplayer_peer` and show a message. On server disconnect the client also disables world input and returns to the menu. Known gap: the player nodes are not removed here, see "Known issues" below.
+**`_on_connection_failed()` / `_on_server_disconnected()`** — clear `multiplayer.multiplayer_peer` and show a message. On server disconnect the client also disables world input and returns to the menu. It also deletes every `Player` node and empties `_player_slots`, so nothing is left over if the client joins again. The players are deleted directly with `queue_free()`, not through an RPC: each client cleans up its own copy, and there is no network left to send on.
 
 **`spawn_player_rpc(peer_id, slot)`** — `@rpc("authority", "reliable")`. `Main`'s authority is the host, so only the host may call it; every peer runs it and spawns that player via `_spawn_player`. The slot travels with the RPC so every peer puts the player on the same tile.
 
@@ -139,12 +140,12 @@ This is a *pull*: the client asks once it knows its connection is ready, rather 
 5. If no slot was passed, `_slot_for(peer_id)` supplies one. `player.player_name = "Player %d" % (slot + 1)` — slot 0 is "Player 1".
 6. `Vector2i(31 + slot % 3, 31 + slot / 3)` is the spawn tile, near the centre of the 64×64 map, offset by slot so players do not stack. `world.tile_to_world_center(...)` converts it to pixels.
 7. `players_root.add_child(player)` puts the node in the tree, which runs the player's `_ready()` (collision, name tag, camera for the owner).
-8. **If this is our own player** (`player.is_multiplayer_authority()`), its `inventory_changed` signal is connected to `ui.set_inventory`, so the HUD shows our wood and stone and nobody else's. This check comes after `add_child` because `is_multiplayer_authority()` needs the node to be in the tree.
-9. The peer id is appended to `_player_ids` if it is not already there, and the spawn is logged.
+8. **If this is our own player** (`player.is_multiplayer_authority()`), its `inventory_changed` signal is connected to `ui.set_inventory`, and its starting totals are shown, so the HUD shows our wood and stone and nobody else's. This check comes after `add_child` because `is_multiplayer_authority()` needs the node to be in the tree.
+9. The slot is recorded in `_player_slots`, and the spawn is logged.
 
-**`_slot_for(peer_id)`** — the peer's index in `_player_ids`, or `_player_ids.size()` (the next free slot) if it is not in the list yet. Only the host's answer is authoritative; clients use the slot the host sends them.
+**`_slot_for(peer_id)`** — the peer's slot from `_player_slots`, or the lowest free slot if it has none yet. A player keeps their slot even when others leave, so two players can never share a name or a spawn tile. Only the host's answer is authoritative; clients use the slot the host sends them.
 
-**`_despawn_player(peer_id)`** — erases the id from `_player_ids` and calls `queue_free()` on the node.
+**`_despawn_player(peer_id)`** — erases the id from `_player_slots`, which frees the slot, and calls `queue_free()` on the node.
 
 ---
 
@@ -221,6 +222,8 @@ The order inside each request matters a little. The host's own copy changes imme
 
 The waits live only in memory: a paused function cannot be saved to a file. Saving the town will need a list of tiles and times instead.
 
+**Late joiners.** `host_send_world(peer_id)` packs the host's grid into a `PackedByteArray` (one byte per tile, row by row) and sends it to one peer. `receive_world_rpc(tiles)` — `@rpc("authority", "reliable")` — replaces that peer's whole map: it frees every old collision body, fills the grid, and adds a body for each solid tile. Reliable RPCs arrive in order, so a change made just after the map was sent is applied on top of it, never lost.
+
 **`_unhandled_input(event)`** — all world input, in one place.
 
 - Keys: a key press (not a key-repeat echo) whose `physical_keycode` is `KEY_1`…`KEY_4` selects building 0–3. `physical_keycode` is the key's physical position, so this works on any keyboard layout.
@@ -254,7 +257,7 @@ One player's avatar. `main.gd` creates it with `Player.new()`; it is never place
 
 **`_physics_process(delta)`** — two branches.
 
-- **Owner:** builds a direction from WASD / arrows (`Input.is_physical_key_pressed`), normalizes it so diagonals are not faster, sets `velocity`, and calls `move_and_slide()`. Then every `SYNC_INTERVAL` seconds it calls `receive_position_rpc.rpc(position)`, sending its position to every other peer.
+- **Owner:** builds a direction from WASD / arrows (`Input.is_physical_key_pressed`), normalizes it so diagonals are not faster, sets `velocity`, and calls `move_and_slide()`. Then every `SYNC_INTERVAL` seconds it sends its position with `receive_position_rpc.rpc_id(...)` to each peer in `_joined_peers()`. Someone still joining is skipped, because they haven't created this player yet.
 - **Everyone else:** never calls `move_and_slide()` — only the owner simulates this body. If the figure is more than 200 px from `_target_position` it snaps there; otherwise it moves `position.lerp(_target_position, delta * 15)`, a fraction of the remaining gap each tick. That eases the figure toward each new update instead of jumping 50 ms at a time.
 
 **`receive_position_rpc(new_position)`** — `@rpc("any_peer", "call_remote", "unreliable")`.
@@ -270,7 +273,8 @@ Why an explicit RPC instead of Godot's `MultiplayerSynchronizer`: the original c
 **Inventory.**
 
 - `has_resource(resource, amount)` — whether `wood` (or `stone`) is at least `amount`.
-- `host_add_resource(resource, amount)` — host only (returns early elsewhere). Computes the new totals (a negative amount spends) and calls `receive_inventory_rpc.rpc(new_wood, new_stone)`.
+- `host_send_inventory(peer_id)` — host only. Sends this player's current totals to one peer, for someone who has just joined.
+- `host_add_resource(resource, amount)` — host only (returns early elsewhere). Computes the new totals (a negative amount spends) and sends them with `receive_inventory_rpc` to the host itself and to each peer in `_joined_peers()`.
 - `receive_inventory_rpc(new_wood, new_stone)` — `@rpc("any_peer", "call_local", "reliable")`. It ignores any sender that is not the host (`!= MultiplayerPeer.TARGET_PEER_SERVER`, which is 1), stores the totals, and fires `inventory_changed`. Three choices in it:
   - **Why not `"authority"` mode:** a Player's authority is its owner, so `"authority"` would let a player set its own wood. The trusted sender for inventory is the host, which this node's authority doesn't describe, so the RPC checks the sender itself.
   - **Why reliable:** an inventory update only happens when something changes, so a lost one would leave the HUD wrong until the next change.
@@ -303,7 +307,7 @@ The menu and the on-screen text, built entirely in code. It knows nothing about 
 
 **HUD updates.** `set_inventory(wood, stone)` and `set_selected_building(text)` store the new values and call `_refresh_hud()`, which writes `Wood: 12   Stone: 5   Selected: Wood Wall (2 wood)`. `main.gd` connects these to the local player and the world; the UI never asks anyone for data.
 
-**`show_message(message)`** sets the toast. **`show_game_started(message)`** hides the menu and shows the hint, HUD and message. **`show_menu()`** is the reverse, used on disconnect.
+**`show_message(message)`** sets the toast. During play it fades out after `TOAST_SECONDS` (6), using a `Tween` (Godot's tool for changing a value over time); a new message stops the old fade first. On the menu it stays, so an error can't be missed. **`show_game_started(message)`** hides the menu and shows the hint, HUD and message. **`show_menu()`** is the reverse, used on disconnect.
 
 **`_get_local_ip()`** — the first IPv4 address from `IP.get_local_addresses()` that is not loopback, shown in the menu so friends on the same Wi-Fi know what to type. Falls back to `127.0.0.1`.
 
@@ -311,7 +315,4 @@ The menu and the on-screen text, built entirely in code. It knows nothing about 
 
 ## Known issues
 
-- **Errors on the client when the host quits.** `_on_server_disconnected` clears the network peer but leaves the `Player` nodes alive. Their `_physics_process` then calls `is_multiplayer_authority()` with no peer, and the client logs `No multiplayer peer is assigned. Unable to get unique ID` from `player.gd` every tick. The client's own figure also jumps back to its spawn. Fix: in `_on_server_disconnected`, free every child of `Players` and clear `_player_ids`.
-- **Late joiners miss earlier changes.** The world is generated from the seed and only changes are sent, so a player who joins after trees were gathered or walls built sees the untouched world. Clicking a tree that is gone on the host does nothing, because the host rejects it. Fixing this means the host sending the list of changed tiles to each newcomer, e.g. inside `request_spawn_rpc`.
-- **Other players' inventories on a late joiner start at 0.** Only the HUD uses inventories, and it shows your own, so nothing visible is wrong today.
-- **Messages stay up.** The toast line keeps the last message (e.g. "Not enough wood") until the next one replaces it.
+- **A crashed host takes a while to notice.** If the host closes its window, clients return to the menu at once. If the host crashes or is stopped from the Godot editor, clients only find out when the connection times out, which can take from about 5 to 30 seconds.

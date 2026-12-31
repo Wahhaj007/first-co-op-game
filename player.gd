@@ -100,12 +100,13 @@ func _physics_process(delta: float) -> void:
 
 		# Broadcast our position 20 times a second. Unreliable: a
 		# dropped packet is harmless because the next one, 50 ms
-		# later, carries the newer position. In solo mode there is
-		# no multiplayer peer, so this RPC is silently dropped.
+		# later, carries the newer position. In solo mode there
+		# are no other peers, so nothing is sent.
 		_sync_timer += delta
 		if _sync_timer >= SYNC_INTERVAL:
 			_sync_timer = 0.0
-			receive_position_rpc.rpc(position)
+			for peer_id in _joined_peers():
+				receive_position_rpc.rpc_id(peer_id, position)
 		return
 
 	# Not our player: glide toward the latest position its owner sent.
@@ -115,6 +116,16 @@ func _physics_process(delta: float) -> void:
 		position = _target_position
 	else:
 		position = position.lerp(_target_position, clampf(delta * LERP_SPEED, 0.0, 1.0))
+
+## The other peers that have finished joining: their player exists here.
+## Someone still joining has no player yet and hasn't created ours either,
+## so sending to them would only log "Node not found" on their side.
+func _joined_peers() -> Array[int]:
+	var joined: Array[int] = []
+	for peer_id in multiplayer.get_peers():
+		if get_parent().has_node(str(peer_id)):
+			joined.append(peer_id)
+	return joined
 
 ## The owning peer calls this on everyone else with its position.
 ## `any_peer` because the sender is whichever peer owns this player
@@ -133,6 +144,13 @@ func receive_position_rpc(new_position: Vector2) -> void:
 func has_resource(resource: String, amount: int) -> bool:
 	return (wood if resource == "wood" else stone) >= amount
 
+## HOST ONLY: send this player's current totals to one peer, for someone
+## who joined after they last changed.
+func host_send_inventory(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	receive_inventory_rpc.rpc_id(peer_id, wood, stone)
+
 ## HOST ONLY: add (or, with a negative amount, spend) a resource, then
 ## send the new totals to every peer — the host included, via
 ## call_local, so the host's own copy changes immediately and the next
@@ -146,7 +164,11 @@ func host_add_resource(resource: String, amount: int) -> void:
 		new_wood += amount
 	else:
 		new_stone += amount
-	receive_inventory_rpc.rpc(new_wood, new_stone)
+	# The host itself first, then everyone who has joined. Someone still
+	# joining gets the totals from host_send_inventory.
+	receive_inventory_rpc.rpc_id(1, new_wood, new_stone)
+	for peer_id in _joined_peers():
+		receive_inventory_rpc.rpc_id(peer_id, new_wood, new_stone)
 
 ## Same explicit-RPC pattern as receive_position_rpc, with two
 ## differences:
