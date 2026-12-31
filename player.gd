@@ -11,6 +11,13 @@ extends CharacterBody2D
 ## receive and see exactly where it stops.
 
 const SPEED: float = 220.0
+## Size of the collision box, also used to tell when two players overlap.
+const BODY_SIZE: Vector2 = Vector2(24, 28)
+
+## Players can walk through each other. Someone who stops inside another
+## player slides out after this long (seconds), at this speed.
+const STEP_ASIDE_DELAY: float = 1.0
+const STEP_ASIDE_SPEED: float = 120.0
 
 ## How often the owning peer broadcasts its position (seconds).
 const SYNC_INTERVAL: float = 0.05
@@ -48,15 +55,30 @@ var stone: int = 0
 var _target_position: Vector2
 var _sync_timer: float = 0.0
 
+## Stepping aside, used only by the owning peer (see _step_aside).
+var _overlapping: bool = false
+var _walked_in: bool = false
+var _overlap_time: float = 0.0
+var _slide_left: Vector2 = Vector2.ZERO
+
 func _ready() -> void:
 	# Collision body (24x28, shifted slightly down so the head can
 	# overlap the tile above).
 	var collision := CollisionShape2D.new()
 	var rect := RectangleShape2D.new()
-	rect.size = Vector2(24, 28)
+	rect.size = BODY_SIZE
 	collision.shape = rect
 	collision.position = Vector2(0, 2)
 	add_child(collision)
+
+	# We look down on this world, so nothing is a floor. The default mode
+	# is for side-on platform games: it treated a player below us as a
+	# moving platform and carried us along with them.
+	motion_mode = CharacterBody2D.MOTION_MODE_FLOATING
+	# Players are on layer 2 and collide only with layer 1 (trees, rocks,
+	# walls), so they walk past each other instead of shoving.
+	collision_layer = 2
+	collision_mask = 1
 
 	# Name tag above the head.
 	var label := Label.new()
@@ -96,6 +118,7 @@ func _physics_process(delta: float) -> void:
 			velocity = direction.normalized() * SPEED
 		else:
 			velocity = Vector2.ZERO
+		velocity += _step_aside(delta, direction != Vector2.ZERO)
 		move_and_slide()
 
 		# Broadcast our position 20 times a second. Unreliable: a
@@ -116,6 +139,77 @@ func _physics_process(delta: float) -> void:
 		position = _target_position
 	else:
 		position = position.lerp(_target_position, clampf(delta * LERP_SPEED, 0.0, 1.0))
+
+## Slide out from inside another player, by returning the velocity to add.
+## Whoever walked in moves first. The longer waits are backups, for when
+## that player is stuck or nobody walked in (both spawned on one tile);
+## they differ by peer id so that both players don't move at once.
+func _step_aside(delta: float, walking: bool) -> Vector2:
+	var other := _player_overlapping(position)
+	if other == null:
+		_overlapping = false
+	elif not _overlapping:
+		_overlapping = true
+		_walked_in = walking
+		_overlap_time = 0.0
+	if walking:
+		# Our own keys always win. Start the wait again when we stop.
+		_overlap_time = 0.0
+		_slide_left = Vector2.ZERO
+		return Vector2.ZERO
+
+	# Once started, a slide always finishes, so it ends properly clear.
+	if _slide_left == Vector2.ZERO:
+		if other == null:
+			return Vector2.ZERO
+		_overlap_time += delta
+		var wait := STEP_ASIDE_DELAY
+		if not _walked_in:
+			wait *= 2.0 if get_multiplayer_authority() > other.get_multiplayer_authority() else 3.0
+		if _overlap_time < wait:
+			return Vector2.ZERO
+		_overlap_time = 0.0
+		_walked_in = false
+		_slide_left = _way_out(other)
+	var step := _slide_left.limit_length(STEP_ASIDE_SPEED * delta)
+	_slide_left -= step
+	return step / delta
+
+## The shortest move left, right, up or down that gets us clear of `other`
+## without hitting a wall or, if possible, landing on someone else.
+## Zero if every way is blocked.
+func _way_out(other: Player) -> Vector2:
+	var gap := position - other.position
+	if gap == Vector2.ZERO:
+		# Exactly on top of each other: use the ids to pick opposite sides.
+		gap.x = 0.1 if get_multiplayer_authority() > other.get_multiplayer_authority() else -0.1
+	var moves: Array[Vector2] = [
+		Vector2(BODY_SIZE.x - gap.x + 1.0, 0),
+		Vector2(-BODY_SIZE.x - gap.x - 1.0, 0),
+		Vector2(0, BODY_SIZE.y - gap.y + 1.0),
+		Vector2(0, -BODY_SIZE.y - gap.y - 1.0),
+	]
+	moves.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.length() < b.length())
+	var fallback := Vector2.ZERO
+	for move in moves:
+		if test_move(global_transform, move):
+			continue
+		if _player_overlapping(position + move) == null:
+			return move
+		if fallback == Vector2.ZERO:
+			fallback = move
+	return fallback
+
+## Another player whose body would overlap ours if we stood at `at`.
+func _player_overlapping(at: Vector2) -> Player:
+	for node in get_parent().get_children():
+		var other := node as Player
+		if other == null or other == self:
+			continue
+		var gap := (at - other.position).abs()
+		if gap.x < BODY_SIZE.x and gap.y < BODY_SIZE.y:
+			return other
+	return null
 
 ## The other peers that have finished joining: their player exists here.
 ## Someone still joining has no player yet and hasn't created ours either,

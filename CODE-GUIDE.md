@@ -250,7 +250,7 @@ One player's avatar. `main.gd` creates it with `Player.new()`; it is never place
 
 **`_ready()`** — builds the node from code:
 
-1. **Collision.** A 24×28 `RectangleShape2D`, shifted 2 pixels down so the head can overlap the tile above.
+1. **Collision.** A 24×28 `RectangleShape2D`, shifted 2 pixels down so the head can overlap the tile above. `motion_mode` is set to floating, Godot's mode for top-down games; the default is for platform games, and it made a player ride along on whoever was below them. Players sit on collision layer 2 and only collide with layer 1 (trees, rocks and walls), so they pass through each other.
 2. **Name tag.** A `Label` with `player_name` above the head. As a child of a `Node2D` it is drawn in world space, so it follows the player.
 3. **Camera — owner only.** `if is_multiplayer_authority():` creates a `Camera2D`, enables smoothing, clamps it to the 2048×2048 map with `limit_*`, and makes it current. Remote players get no camera, which is why each window shows the world from its own character.
 4. `_target_position = position` — so a remote player starts at its spawn instead of gliding in from (0, 0).
@@ -259,6 +259,13 @@ One player's avatar. `main.gd` creates it with `Player.new()`; it is never place
 
 - **Owner:** builds a direction from WASD / arrows (`Input.is_physical_key_pressed`), normalizes it so diagonals are not faster, sets `velocity`, and calls `move_and_slide()`. Then every `SYNC_INTERVAL` seconds it sends its position with `receive_position_rpc.rpc_id(...)` to each peer in `_joined_peers()`. Someone still joining is skipped, because they haven't created this player yet.
 - **Everyone else:** never calls `move_and_slide()` — only the owner simulates this body. If the figure is more than 200 px from `_target_position` it snaps there; otherwise it moves `position.lerp(_target_position, delta * 15)`, a fraction of the remaining gap each tick. That eases the figure toward each new update instead of jumping 50 ms at a time.
+
+**Stepping aside.** Players can walk through each other, so someone could stop right on top of a friend. `_step_aside(delta, walking)` moves them apart. Like all movement, it runs only on the owner's game, so each player only ever moves themselves.
+
+- Whoever walked in slides out after `STEP_ASIDE_DELAY` (1 second) of standing still. Pressing a movement key cancels it.
+- If that player is stuck, or nobody walked in (both spawned on one tile), the other waits act as a backup: 2 seconds for the player with the higher peer id, 3 for the other. Different waits stop both from moving at once.
+- `_way_out(other)` picks the shortest of the four directions that isn't blocked by a wall. If every direction is blocked, nobody moves.
+- `_player_overlapping(at)` compares positions with `BODY_SIZE`. It can't use collisions, because players no longer collide with each other.
 
 **`receive_position_rpc(new_position)`** — `@rpc("any_peer", "call_remote", "unreliable")`.
 
