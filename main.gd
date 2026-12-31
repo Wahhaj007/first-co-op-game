@@ -74,6 +74,7 @@ func join_game(ip: String) -> void:
 	ui.show_message("Connecting to %s..." % clean_ip)
 
 func start_solo() -> void:
+	_go_offline() # Also cancels a join that is still connecting.
 	_spawn_player(multiplayer.get_unique_id())
 	world.input_enabled = true
 	ui.show_game_started("Solo mode — click trees and rocks to gather wood and stone, then build with 1-4.")
@@ -90,18 +91,25 @@ func _on_connected_to_server() -> void:
 	world.input_enabled = true
 	ui.show_game_started("Connected! Click trees and rocks to gather wood and stone, then build with 1-4.")
 
+## Drop any connection. Not `null`: with no peer at all, is_server() is
+## false and nothing would approve our own gathering and building in solo.
+## The offline peer is Godot's default, and makes this game its own host.
+func _go_offline() -> void:
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+
 func _on_connection_failed() -> void:
 	print("Cozy Town: connection failed")
-	multiplayer.multiplayer_peer = null
+	_go_offline()
 	ui.show_message("Connection failed — check the IP and that the host is running.")
 
 func _on_server_disconnected() -> void:
 	print("Cozy Town: disconnected from host")
-	multiplayer.multiplayer_peer = null
+	_go_offline()
 	world.input_enabled = false
 	for player in players_root.get_children():
 		player.queue_free()
 	_player_slots.clear()
+	world.reset()
 	ui.show_menu()
 	ui.show_message("Disconnected from the host.")
 

@@ -67,6 +67,15 @@ var selected_building: int = 0
 func _ready() -> void:
 	_generate()
 
+## Go back to the starting map, so a town from an earlier game doesn't
+## carry over into the next one.
+func reset() -> void:
+	for body in solid_bodies.values():
+		body.queue_free()
+	solid_bodies.clear()
+	_generate()
+	queue_redraw()
+
 func _generate() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = WORLD_SEED
@@ -99,6 +108,10 @@ func _scatter(rng: RandomNumberGenerator, tile_type: int, count: int, spawn: Vec
 		placed += 1
 
 func _add_solid_body(tile: Vector2i) -> void:
+	# One body per tile. A second would replace the first in solid_bodies,
+	# leaving an invisible wall that nothing could ever remove.
+	if solid_bodies.has(tile):
+		return
 	var body := StaticBody2D.new()
 	body.position = tile_to_world_center(tile)
 	var shape := CollisionShape2D.new()

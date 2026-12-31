@@ -107,7 +107,7 @@ The coordinator. It owns the network session, spawns and despawns players, and w
 
 **`join_game(ip)`** — same shape, but `peer.create_client(clean_ip, PORT)` connects to the host instead of listening. It does not spawn a player: the spawn is requested later, in `_on_connected_to_server`.
 
-**`start_solo()`** — no networking at all. It spawns one player and enables input. Solo works because, with no network peer assigned, Godot's `multiplayer` acts as a one-player game: `get_unique_id()` returns 1 and `is_server()` returns true. So this game is both the player's owner (movement and camera work) and the host (it approves its own gather and build requests). RPCs aimed at other peers simply go nowhere.
+**`start_solo()`** — no networking at all. It spawns one player and enables input. It first calls `_go_offline()`, which switches to Godot's `OfflineMultiplayerPeer` and cancels any join still in progress. Solo works because, with that offline peer, Godot's `multiplayer` acts as a one-player game: `get_unique_id()` returns 1 and `is_server()` returns true. So this game is both the player's owner (movement and camera work) and the host (it approves its own gather and build requests). RPCs aimed at other peers simply go nowhere.
 
 **`_on_connected_to_server()`** — runs on the client once the connection succeeds. It sends the spawn request `request_spawn_rpc.rpc_id(1)` (peer 1 only — the host), enables world input, and shows the game UI.
 
@@ -125,7 +125,7 @@ This is a *pull*: the client asks once it knows its connection is ready, rather 
 
 **`_on_peer_disconnected(peer_id)`** — host-only (returns early on clients). Removes the player locally and broadcasts `despawn_player_rpc.rpc(peer_id)` so every peer removes it.
 
-**`_on_connection_failed()` / `_on_server_disconnected()`** — clear `multiplayer.multiplayer_peer` and show a message. On server disconnect the client also disables world input and returns to the menu. It also deletes every `Player` node and empties `_player_slots`, so nothing is left over if the client joins again. The players are deleted directly with `queue_free()`, not through an RPC: each client cleans up its own copy, and there is no network left to send on.
+**`_on_connection_failed()` / `_on_server_disconnected()`** — call `_go_offline()` and show a message. (Setting the peer to `null` instead would break solo: `is_server()` would return false, so nothing would approve your own clicks.) On server disconnect the client also disables world input and returns to the menu. It also deletes every `Player` node empties `_player_slots`, and calls `world.reset()`, so nothing is left over whether the player hosts, joins or plays solo next. The players are deleted directly with `queue_free()`, not through an RPC: each client cleans up its own copy, and there is no network left to send on.
 
 **`spawn_player_rpc(peer_id, slot)`** — `@rpc("authority", "reliable")`. `Main`'s authority is the host, so only the host may call it; every peer runs it and spawns that player via `_spawn_player`. The slot travels with the RPC so every peer puts the player on the same tile.
 
@@ -180,9 +180,9 @@ The map and the rules for changing it. It owns the tile grid, the collision bodi
 - `var input_enabled: bool` — false until the game starts, so clicks on the menu do nothing.
 - `var selected_building: int` — index into `BUILDINGS` for what left-click builds. Local only: it is just this player's choice. It is sent along with each build request and the host checks it.
 
-**Generation.** `_ready()` calls `_generate()`, which fills the grid with grass, scatters trees, rocks and flowers with a seeded `RandomNumberGenerator`, then adds a solid body for every tree and rock. `_scatter(...)` skips tiles that are not grass, keeps a Manhattan-distance radius around the centre spawn clear (`absi(dx) + absi(dy) <= 4`), and gives up after `count * 20` attempts so it cannot loop forever.
+**Generation.** `_ready()` calls `_generate()`, which fills the grid with grass, scatters trees, rocks and flowers with a seeded `RandomNumberGenerator`, then adds a solid body for every tree and rock. `_scatter(...)` skips tiles that are not grass, keeps a Manhattan-distance radius around the centre spawn clear (`absi(dx) + absi(dy) <= 4`), and gives up after `count * 20` attempts so it cannot loop forever. `reset()` removes every solid body and generates the starting map again.
 
-**`_add_solid_body(tile)`** — creates a `StaticBody2D` at the tile's centre with a 32×32 `RectangleShape2D`, adds it as a child of the world, and records it in `solid_bodies`. A `StaticBody2D` does not move; it exists so the player's `move_and_slide()` collides with it. Trees, rocks, Wood Walls and Stone Walls get one. Grass, flowers, floors and fences do not — that is all "walkable" means here.
+**`_add_solid_body(tile)`** — creates a `StaticBody2D` at the tile's centre with a 32×32 `RectangleShape2D`, adds it as a child of the world, and records it in `solid_bodies`. It does nothing if the tile already has a body, because the first one would be forgotten and stay behind as an invisible wall. A `StaticBody2D` does not move; it exists so the player's `move_and_slide()` collides with it. Trees, rocks, Wood Walls and Stone Walls get one. Grass, flowers, floors and fences do not — that is all "walkable" means here.
 
 **Small helpers.**
 
