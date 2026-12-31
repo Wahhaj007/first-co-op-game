@@ -3,7 +3,7 @@
 > **Status (2026-12-10): applied and verified — kept as history.** Both
 > fixes are in the project. Since then, placement checks have moved to
 > the host (milestone 2), so `_is_occupied` now only matters on the
-> host, and the regrow exercise has a stub to fill in. For how the code
+> host, and the regrow exercise is done. For how the code
 > works today, read `CODE-GUIDE.md`.
 
 Drop-in replacements for `main.gd` and `world.gd`. Copy both over the

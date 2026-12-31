@@ -2,7 +2,7 @@
 
 A file-by-file walkthrough of the Godot project, written for someone who knows programming but not Godot or GDScript.
 
-**Which code this describes.** The code in this folder as of 2026-12-10: milestone 2 (gathering + building), on top of the spawn bugfix (2026-12-06) and the movement-sync fix (2026-12-06 evening). Both fixes are applied and tested. The history of how the code got here is in `BUGFIX-NOTES.md`, `MOVEMENT-FIX-NOTES.md` and `MILESTONE2-NOTES.md`. This guide describes only what the code does now.
+**Which code this describes.** The code in this folder as of 2026-12-30: milestone 2 (gathering, building and regrowing), on top of the spawn bugfix (2026-12-06) and the movement-sync fix (2026-12-06 evening). Both fixes are applied and tested. The history of how the code got here is in `BUGFIX-NOTES.md`, `MOVEMENT-FIX-NOTES.md` and `MILESTONE2-NOTES.md`. This guide describes only what the code does now.
 
 **How to run it.** Two instances on your PC: `godot -- --host` in one terminal, `godot -- --join=127.0.0.1` in the other. Or `godot -- --solo` for one player with no networking. Or open the project in the Godot editor and use the Host / Join / Solo menu.
 
@@ -57,7 +57,7 @@ GDScript looks like Python with types. These constructs appear throughout the pr
 
 The project settings file. You normally edit it through the editor UI, not by hand.
 
-- `[application]` — `config/name="Cozy Town"` is the window title. `run/main_scene="res://main.tscn"` is the scene the game opens with. `res://` means "the project folder". `config/features=PackedStringArray("4.8", "GL Compatibility")` records the Godot version that last saved the project and the renderer. When you opened it in Godot 4.8 the editor updated this from 4.7 and dropped an old compatibility setting; that is the uncommitted change in `project.godot`.
+- `[application]` — `config/name="Cozy Town"` is the window title. `run/main_scene="res://main.tscn"` is the scene the game opens with. `res://` means "the project folder". `config/features=PackedStringArray("4.8", "GL Compatibility")` records the Godot version that last saved the project and the renderer.
 - `[display]` — the window is 1280×720. `window/stretch/mode="canvas_items"` scales the 2D content if the window is resized; `aspect="expand"` lets the view grow instead of adding black bars.
 - `[rendering]` — `renderer/rendering_method="gl_compatibility"` selects the OpenGL renderer, the one that runs on the widest range of PCs. Nothing else in the project depends on it.
 
@@ -206,13 +206,20 @@ The map and the rules for changing it. It owns the tile grid, the collision bodi
 
 The order inside each request matters a little. The host's own copy changes immediately (`call_local`), so if two requests for the same tree arrive back to back, the first one turns it to grass and the second finds nothing to gather.
 
-**Step 2 — results.** Three RPCs, all `@rpc("authority", "call_local", "reliable")`. `World`'s multiplayer authority is the host, so Godot refuses these from a client: the host's log shows `RPC 'apply_place_rpc' is not allowed … authority is 1`. Peers apply them without re-checking, because the host already decided.
+**Step 2 — results.** Four RPCs, all `@rpc("authority", "call_local", "reliable")`. `World`'s multiplayer authority is the host, so Godot refuses these from a client: the host's log shows `RPC 'apply_place_rpc' is not allowed … authority is 1`. Peers apply them without re-checking, because the host already decided.
 
 - `apply_place_rpc(tile, tile_type)` — sets the grid, adds a solid body if the type is solid, and redraws.
 - `apply_clear_rpc(tile)` — sets the tile back to grass, frees its solid body if it has one, and redraws. Used for both gathering and removing.
+- `apply_regrow_rpc(tile, tile_type)` — the reverse of `apply_clear_rpc`: puts the tree or rock back, adds its solid body, and redraws.
 - `notice_rpc(text)` — fires the `notice` signal. The host sends it with `rpc_id(peer, …)`, so only that peer sees the message.
 
-**The regrow stub.** `_schedule_regrow(tile, tile_type)` is empty — that is your exercise (see the end of this guide). The host calls it at the end of `request_gather_rpc`.
+**Regrow.** `_schedule_regrow(tile, tile_type)` runs on the host only, as the last line of `request_gather_rpc`.
+
+- `await get_tree().create_timer(60.0).timeout` pauses this one function call for 60 seconds while the game carries on. (`get_tree()` is Godot's scene tree, nothing to do with the trees on the map.) Each gathered tile has its own paused call, which remembers its own `tile` and `tile_type`.
+- `while not _is_placeable(tile):` checks whether someone has built on the tile or is standing on it. If so, it waits 5 seconds and checks again, so a blocked tile regrows within 5 seconds of being freed.
+- `apply_regrow_rpc.rpc(tile, tile_type)` then regrows it on every peer. Clients have no timers of their own, so they cannot drift.
+
+The waits live only in memory: a paused function cannot be saved to a file. Saving the town will need a list of tiles and times instead.
 
 **`_unhandled_input(event)`** — all world input, in one place.
 
@@ -308,20 +315,3 @@ The menu and the on-screen text, built entirely in code. It knows nothing about 
 - **Late joiners miss earlier changes.** The world is generated from the seed and only changes are sent, so a player who joins after trees were gathered or walls built sees the untouched world. Clicking a tree that is gone on the host does nothing, because the host rejects it. Fixing this means the host sending the list of changed tiles to each newcomer, e.g. inside `request_spawn_rpc`.
 - **Other players' inventories on a late joiner start at 0.** Only the HUD uses inventories, and it shows your own, so nothing visible is wrong today.
 - **Messages stay up.** The toast line keeps the last message (e.g. "Not enough wood") until the next one replaces it.
-
----
-
-## Your exercise: the regrow timer (milestone 2)
-
-This is the agreed one-piece-per-milestone exercise. Gathering removes a tree or rock; your piece is bringing it back after about 60 seconds.
-
-**Where it goes.** `world.gd`, function `_schedule_regrow(tile, tile_type)`, in the section marked `REGROW EXERCISE`. It is currently `pass`. The host already calls it, and only on the host, as the last line of `request_gather_rpc`, after the tile has become grass on every peer. `tile_type` is `Tile.TREE` or `Tile.ROCK`, so you know what to bring back.
-
-The pieces:
-
-- **State.** Keep a list of gathered tiles with when they should regrow, for example an array of dictionaries like `{ "tile": tile, "type": tile_type, "regrow_at": Time.get_ticks_msec() + 60000 }` checked in `_process`, or one timer per tile (`get_tree().create_timer(60.0)` or a `Timer` node). The list means fewer nodes; the per-tile timer is more direct.
-- **Regrow.** When the time arrives, do the reverse of `apply_clear_rpc`: set `grid[tile]` back to `tile_type`, call `_add_solid_body(tile)` so it collides again, and call `queue_redraw()`.
-- **Networking.** Regrow must happen on every peer. Follow the pattern already in the file: the host owns the timer, then broadcasts an `@rpc("authority", "call_local", "reliable")` function that every peer applies — the same shape as `apply_place_rpc`. A timer on each client would drift and desync.
-- **Edge cases to decide.** Someone may have built on the tile, or be standing on it, when the timer fires. Skip it, retry later, or regrow anyway?
-- **Solo.** The same code runs in solo mode with no network; the `call_local` broadcast makes that work for free.
-- **Test.** Solo: chop a tree, wait about 60 seconds, and it comes back and blocks movement again. Host + client: chop on either side, and it regrows on both screens at the same moment.

@@ -263,33 +263,32 @@ func apply_clear_rpc(tile: Vector2i) -> void:
 		body.queue_free()
 	queue_redraw()
 
+## Bring a gathered tree or rock back: the reverse of apply_clear_rpc.
+@rpc("authority", "call_local", "reliable")
+func apply_regrow_rpc(tile: Vector2i, tile_type: int) -> void:
+	grid[tile] = tile_type
+	_add_solid_body(tile)
+	queue_redraw()
+
 ## Host -> one peer: a message for its toast line.
 @rpc("authority", "call_local", "reliable")
 func notice_rpc(text: String) -> void:
 	notice.emit(text)
 
 # ---------------------------------------------------------------------
-# REGROW EXERCISE — yours to implement (milestone 2 learning task).
+# Regrow. Called on the HOST ONLY, from request_gather_rpc above, right
+# after a tree or rock was gathered and every peer turned `tile` to
+# grass. Each call waits on its own, then regrows its tile on every peer.
 #
-# Called on the HOST ONLY, from request_gather_rpc above, right after a
-# tree or rock was gathered and every peer has turned `tile` to grass.
-# Goal: about 60 s later, `tile` becomes `tile_type` again ON EVERY PEER.
-#
-# What regrow has to do on each peer is the reverse of apply_clear_rpc:
-#   grid[tile] = tile_type, _add_solid_body(tile), queue_redraw().
-#
-# Things to decide (see CODE-GUIDE.md, "Your exercise"):
-#   - Where the timers live (a list of {tile, regrow_at} checked in
-#     _process, or one Timer node / get_tree().create_timer per tile).
-#   - How the regrow reaches every peer. Follow the pattern above: the
-#     host owns the timer, then broadcasts an "authority", "call_local",
-#     "reliable" RPC that every peer applies.
-#   - What happens if someone has built on the tile, or is standing on
-#     it, when the timer fires.
-# Solo mode goes through here too, so it must work with no network.
+# If someone has built on the tile or is standing on it, check again
+# every few seconds until it is free, so nothing is lost or built over.
+# Solo mode goes through here too.
 # ---------------------------------------------------------------------
 func _schedule_regrow(tile: Vector2i, tile_type: int) -> void:
-	pass # TODO(regrow): your code here.
+	await get_tree().create_timer(60.0).timeout
+	while not _is_placeable(tile):
+		await get_tree().create_timer(5.0).timeout
+	apply_regrow_rpc.rpc(tile, tile_type)
 
 # ---------------------------------------------------------------------
 # Input — read in one place, turned into requests to the host.
