@@ -126,6 +126,9 @@ request it validates already sees the new totals.
 
 ## Your exercise: the regrow timer
 
+> **Done (2026-12-30).** See "Regrow" in `CODE-GUIDE.md` for how it works.
+> The text below describes the original stub.
+
 The stub is `_schedule_regrow(tile, tile_type)` in `world.gd`, in the
 section marked `REGROW EXERCISE`. It is already called on the host only,
 as the last line of `request_gather_rpc`, after the tile is grass on

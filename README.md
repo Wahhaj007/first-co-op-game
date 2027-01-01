@@ -39,7 +39,7 @@ godot -- --join=192.168.1.10   # join a host immediately
 |---|---|
 | WASD / arrow keys | Move |
 | 1 / 2 / 3 / 4 | Choose what to build: Wood Wall (2 wood), Wood Floor (1 wood), Stone Wall (2 stone), Fence (1 wood) |
-| Left-click a tree / rock | Gather +3 wood / +3 stone |
+| Left-click a tree / rock | Gather +3 wood / +3 stone (grows back after about 60 seconds) |
 | Left-click grass or flowers | Build the selected item (costs resources) |
 | Right-click | Remove something players built (refunds 1 of its resource) |
 
@@ -58,9 +58,9 @@ godot -- --join=192.168.1.10   # join a host immediately
 - Inventories live on each `Player` node. The host owns the numbers and
   pushes full totals to every peer with a reliable RPC that only accepts
   the host as sender.
-- The world itself is **not** synced tile-by-tile. It is generated from a
-  fixed seed (`WORLD_SEED` in `world.gd`), so every peer builds the
-  identical map locally. Only player-placed blocks travel over the network.
+- Every peer builds the same starting map from a fixed seed (`WORLD_SEED`
+  in `world.gd`), and after that only changes travel over the network.
+  Someone who joins late is sent the host's current map once.
 
 ### Same Wi-Fi
 
@@ -86,8 +86,8 @@ ui.gd           Host/join menu, hint line and inventory HUD, built in code
 
 Docs:
 
-- `CODE-GUIDE.md` — file-by-file walkthrough of the current code, plus
-  the regrow exercise. Start here.
+- `CODE-GUIDE.md` — file-by-file walkthrough of the current code.
+  Start here.
 - `MILESTONE2-NOTES.md` — what milestone 2 changed and why.
 - `BUGFIX-NOTES.md`, `MOVEMENT-FIX-NOTES.md` — history: the spawn bug
   and the movement-sync bug, and how they were found.
@@ -105,12 +105,7 @@ Docs:
 
 ## Known limitations (milestone 2)
 
-- Trees and rocks don't regrow yet — the timer is a stub in `world.gd`
-  (`_schedule_regrow`), left as the milestone 2 exercise.
-- Late joiners don't see changes made before they joined (gathered trees,
-  buildings): the world is generated from the seed and only later
-  changes are sent. Same as milestone 1.
+- Pending regrows live only in memory, so they can't be saved yet.
 - No persistence — the world resets when the host closes the game.
-- The host must stay online — if the host quits, everyone disconnects.
-  The client then logs repeated "No multiplayer peer is assigned"
-  errors, because players are not cleared on disconnect.
+- The host must stay online — if the host quits, everyone goes back to
+  the menu.

@@ -67,6 +67,15 @@ var selected_building: int = 0
 func _ready() -> void:
 	_generate()
 
+## Go back to the starting map, so a town from an earlier game doesn't
+## carry over into the next one.
+func reset() -> void:
+	for body in solid_bodies.values():
+		body.queue_free()
+	solid_bodies.clear()
+	_generate()
+	queue_redraw()
+
 func _generate() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = WORLD_SEED
@@ -99,6 +108,10 @@ func _scatter(rng: RandomNumberGenerator, tile_type: int, count: int, spawn: Vec
 		placed += 1
 
 func _add_solid_body(tile: Vector2i) -> void:
+	# One body per tile. A second would replace the first in solid_bodies,
+	# leaving an invisible wall that nothing could ever remove.
+	if solid_bodies.has(tile):
+		return
 	var body := StaticBody2D.new()
 	body.position = tile_to_world_center(tile)
 	var shape := CollisionShape2D.new()
@@ -263,33 +276,68 @@ func apply_clear_rpc(tile: Vector2i) -> void:
 		body.queue_free()
 	queue_redraw()
 
+## Bring a gathered tree or rock back: the reverse of apply_clear_rpc.
+@rpc("authority", "call_local", "reliable")
+func apply_regrow_rpc(tile: Vector2i, tile_type: int) -> void:
+	grid[tile] = tile_type
+	_add_solid_body(tile)
+	queue_redraw()
+
+# ---------------------------------------------------------------------
+# Late joiners. Every peer generates the same starting map, but someone
+# who joins later has missed every change since. So the host sends each
+# newcomer its whole current map, once, when they ask for their spawn.
+# ---------------------------------------------------------------------
+
+## HOST ONLY: send the current map to one peer. One byte per tile, row by
+## row, so the 64x64 map is 4096 bytes.
+func host_send_world(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var tiles := PackedByteArray()
+	tiles.resize(MAP_WIDTH * MAP_HEIGHT)
+	for y in MAP_HEIGHT:
+		for x in MAP_WIDTH:
+			tiles[y * MAP_WIDTH + x] = grid[Vector2i(x, y)]
+	receive_world_rpc.rpc_id(peer_id, tiles)
+
+## Replace this peer's whole map with the host's. Reliable RPCs arrive in
+## order, so changes made after this was sent are applied on top of it.
+@rpc("authority", "reliable")
+func receive_world_rpc(tiles: PackedByteArray) -> void:
+	if tiles.size() != MAP_WIDTH * MAP_HEIGHT:
+		push_error("Cozy Town: received a map of the wrong size")
+		return
+	for body in solid_bodies.values():
+		body.queue_free()
+	solid_bodies.clear()
+	for y in MAP_HEIGHT:
+		for x in MAP_WIDTH:
+			var tile := Vector2i(x, y)
+			grid[tile] = tiles[y * MAP_WIDTH + x]
+			if _is_solid(grid[tile]):
+				_add_solid_body(tile)
+	queue_redraw()
+
 ## Host -> one peer: a message for its toast line.
 @rpc("authority", "call_local", "reliable")
 func notice_rpc(text: String) -> void:
 	notice.emit(text)
 
 # ---------------------------------------------------------------------
-# REGROW EXERCISE — yours to implement (milestone 2 learning task).
+# Regrow. Called on the HOST ONLY, from request_gather_rpc above, right
+# after a tree or rock was gathered and every peer turned `tile` to
+# grass. Each call waits on its own, then regrows its tile on every peer.
 #
-# Called on the HOST ONLY, from request_gather_rpc above, right after a
-# tree or rock was gathered and every peer has turned `tile` to grass.
-# Goal: about 60 s later, `tile` becomes `tile_type` again ON EVERY PEER.
-#
-# What regrow has to do on each peer is the reverse of apply_clear_rpc:
-#   grid[tile] = tile_type, _add_solid_body(tile), queue_redraw().
-#
-# Things to decide (see CODE-GUIDE.md, "Your exercise"):
-#   - Where the timers live (a list of {tile, regrow_at} checked in
-#     _process, or one Timer node / get_tree().create_timer per tile).
-#   - How the regrow reaches every peer. Follow the pattern above: the
-#     host owns the timer, then broadcasts an "authority", "call_local",
-#     "reliable" RPC that every peer applies.
-#   - What happens if someone has built on the tile, or is standing on
-#     it, when the timer fires.
-# Solo mode goes through here too, so it must work with no network.
+# If someone has built on the tile or is standing on it, check again
+# every few seconds until it is free, so nothing is lost or built over.
+# Solo mode goes through here too.
 # ---------------------------------------------------------------------
 func _schedule_regrow(tile: Vector2i, tile_type: int) -> void:
-	pass # TODO(regrow): your code here.
+	await get_tree().create_timer(60.0).timeout
+	while not _is_placeable(tile):
+		await get_tree().create_timer(5.0).timeout
+	apply_regrow_rpc.rpc(tile, tile_type)
 
 # ---------------------------------------------------------------------
 # Input — read in one place, turned into requests to the host.
